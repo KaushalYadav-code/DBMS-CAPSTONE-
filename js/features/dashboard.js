@@ -21,8 +21,8 @@ export function renderDashboard() {
 
   $("#summaryGrid").innerHTML = [
     metric("Projects tracked", shown(projectCount), "Across this workspace", "i-folder", "blue"),
-    metric("Package records", shown(packageCount), "Across all project inventories", "i-box", "green"),
-    metric("Dependency links", shown(edgeCount), "Stored project relationships", "i-nodes", "blue"),
+    metric("Package records", shown(packageCount), "Across all project inventories", "i-box", "cyan"),
+    metric("Dependency links", shown(edgeCount), "Stored project relationships", "i-nodes", "violet"),
     metric("Behind comparison", shown(behind), "Stored comparison versions", "i-alert", "amber", behind ? "attention" : ""),
     metric("Affected links", shown(affected), "Matched open notes with affected ranges", "i-shield", "red", affected ? "attention" : ""),
     metric("Needs review", shown(old), "Maintainer-entered labels", "i-alert", "amber", old ? "attention" : ""),

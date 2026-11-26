@@ -22,4 +22,6 @@ data/
 mongodb-data/
 
 # Original frontend backup
-index.html.pre-refactor
+index.html.pre-refactor/docs/
+
+/docs/

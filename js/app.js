@@ -2,7 +2,7 @@ import { api } from "./api.js";
 import { exportPackages, exportProjects, exportVulnerabilities } from "./csv.js";
 import { renderDashboard } from "./features/dashboard.js";
 import { renderDependencies } from "./features/dependencies.js";
-import { loadGraph, selectGraphPackage, syncGraphControls } from "./features/dependency-graph.js";
+import { adjustGraphZoom, fitGraphView, highlightGraphPackage, loadGraph, resetGraphView, selectGraphPackage, syncGraphControls } from "./features/dependency-graph.js";
 import { renderPackages } from "./features/packages.js";
 import { renderProjects } from "./features/projects.js";
 import { renderHealthAnalytics } from "./features/reports.js";
@@ -20,6 +20,20 @@ import {
 } from "./state.js";
 
 let initialized = false;
+let navMenuOpen = false;
+
+function setTheme(theme) {
+  const selected = theme === "dark" ? "dark" : "light";
+  document.documentElement.dataset.theme = selected;
+  try { localStorage.setItem("depgraph-theme", selected); } catch {}
+  const button = $("#themeToggle");
+  const label = selected === "dark" ? "Switch to light theme" : "Switch to dark theme";
+  button.setAttribute("aria-label", label);
+  button.setAttribute("aria-pressed", String(selected === "dark"));
+  button.title = label;
+  button.querySelector("use").setAttribute("href", selected === "dark" ? "#i-sun" : "#i-moon");
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", selected === "dark" ? "#050711" : "#F4F7FC");
+}
 
 function mode(connected, error = "") {
   setApiConnected(connected);
@@ -91,19 +105,111 @@ async function refresh() {
   }
 }
 
-function setView(name) {
+const navLabels = {
+  overview: "Dashboard",
+  projects: "Projects",
+  packages: "Packages",
+  dependencies: "Dependencies",
+  graph: "Dependency Graph",
+  vulnerabilities: "Vulnerabilities",
+  reports: "Reports"
+};
+
+function setNavMenu(open) {
+  navMenuOpen = Boolean(open);
+  const header = $("#siteHeader");
+  const button = $("#navMenuToggle");
+  header.classList.toggle("menu-open", navMenuOpen);
+  button.setAttribute("aria-expanded", String(navMenuOpen));
+  const label = navMenuOpen ? "Close navigation menu" : "Open navigation menu";
+  button.setAttribute("aria-label", label);
+  button.title = label;
+}
+
+function initNavbar() {
+  const header = $("#siteHeader");
+  const menuToggle = $("#navMenuToggle");
+  menuToggle.addEventListener("click", () => setNavMenu(!navMenuOpen));
+  header.addEventListener("focusout", () => {
+    requestAnimationFrame(() => {
+      if (navMenuOpen && !header.contains(document.activeElement)) setNavMenu(false);
+    });
+  });
+  window.addEventListener("resize", () => {
+    if (window.innerWidth > 1380 && navMenuOpen) setNavMenu(false);
+  });
+}
+
+function setView(name, navId = "", targetSection = "") {
   if (!views[name]) return;
+  const activeNav = navId || (name === "dependencies" ? "packages" : name);
   $$(".view").forEach(view => view.classList.toggle("active", view.id === "view-" + name));
-  $$(".nav-item[data-view]").forEach(button => button.classList.toggle("active", button.dataset.view === name));
-  $("#breadcrumbCurrent").textContent = views[name];
-  document.title = "DepGraph — " + views[name];
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  $$(".nav-link[data-nav-id]").forEach(button => {
+    const active = button.dataset.navId === activeNav;
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  });
+  $("#breadcrumbCurrent").textContent = navLabels[activeNav] || views[name];
+  document.title = "DepGraph — " + (navLabels[activeNav] || views[name]);
+  const returnFocusToMenu = navMenuOpen && window.innerWidth <= 1380;
+  setNavMenu(false);
+  if (returnFocusToMenu) $("#navMenuToggle").focus();
+  const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
   if (name === "dependencies") syncGraphControls();
+  if (targetSection) {
+    requestAnimationFrame(() => {
+      const target = document.getElementById(targetSection);
+      if (target) target.scrollIntoView({ behavior, block: "start" });
+      if (targetSection === "dependencyGraphSection") fitGraphView();
+    });
+  } else {
+    window.scrollTo({ top: 0, behavior });
+  }
+}
+function initGraphViewport() {
+  const viewport = $("#graphViewport");
+  let drag = null;
+  viewport.addEventListener("pointerdown", event => {
+    if (event.pointerType !== "mouse" || event.button !== 0 || event.target.closest?.(".graph-node")) return;
+    drag = { x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
+    viewport.classList.add("panning");
+    viewport.setPointerCapture(event.pointerId);
+  });
+  viewport.addEventListener("pointermove", event => {
+    if (!drag) return;
+    viewport.scrollLeft = drag.left - (event.clientX - drag.x);
+    viewport.scrollTop = drag.top - (event.clientY - drag.y);
+  });
+  const endDrag = () => {
+    drag = null;
+    viewport.classList.remove("panning");
+  };
+  viewport.addEventListener("pointerup", endDrag);
+  viewport.addEventListener("pointercancel", endDrag);
+  viewport.addEventListener("lostpointercapture", endDrag);
+
+  const svg = $("#dependencyGraph");
+  svg.addEventListener("pointerover", event => {
+    const node = event.target.closest?.("[data-graph-package]");
+    if (node) highlightGraphPackage(node.dataset.graphPackage);
+  });
+  svg.addEventListener("pointerout", event => {
+    const node = event.target.closest?.("[data-graph-package]");
+    if (!node) return;
+    const next = event.relatedTarget?.closest?.("[data-graph-package]");
+    if (next !== node) highlightGraphPackage("");
+  });
 }
 
 function init() {
   if (initialized) return;
   initialized = true;
+
+  setTheme(document.documentElement.dataset.theme);
+  $("#themeToggle").addEventListener("click", () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
+  initNavbar();
+  initGraphViewport();
 
   const date = new Date();
   $("#todayLabel").textContent = months[date.getMonth()] + " " + date.getDate() + ", " + date.getFullYear();
@@ -113,21 +219,46 @@ function init() {
   $("#statusFilter").addEventListener("change", renderPackages);
   $("#graphProject").addEventListener("change", event => {
     setGraphSelectedPackageId("");
-    void loadGraph(event.target.value);
+    void loadGraph(event.target.value).then(fitGraphView);
   });
   $("#graphPackage").addEventListener("change", event => void loadGraph($("#graphProject").value, event.target.value));
 
-  $$(".nav-item[data-view]").forEach(button => {
-    button.addEventListener("click", () => setView(button.dataset.view));
-  });
   $$('[data-action="export-packages"]').forEach(button => button.addEventListener("click", exportPackages));
   $$('[data-action="export-vulnerabilities"]').forEach(button => button.addEventListener("click", exportVulnerabilities));
   $$('[data-action="export-projects"]').forEach(button => button.addEventListener("click", exportProjects));
 
   document.addEventListener("click", event => {
+    const navButton = event.target.closest(".nav-link[data-nav-id]");
+    if (navButton) {
+      setView(navButton.dataset.view, navButton.dataset.navId, navButton.dataset.targetSection || "");
+      return;
+    }
+    if (navMenuOpen && !event.target.closest("#siteHeader")) setNavMenu(false);
     const graphNode = event.target.closest("[data-graph-package]");
     if (graphNode) {
       selectGraphPackage(graphNode.dataset.graphPackage);
+      return;
+    }
+    const zoom = event.target.closest("[data-graph-zoom]");
+    if (zoom) {
+      adjustGraphZoom(zoom.dataset.graphZoom === "in" ? 1 : -1);
+      return;
+    }
+    if (event.target.closest("[data-graph-fit]")) {
+      fitGraphView();
+      return;
+    }
+    if (event.target.closest("[data-graph-reset]")) {
+      resetGraphView();
+      return;
+    }
+    if (event.target.closest("[data-graph-clear]")) {
+      selectGraphPackage("");
+      return;
+    }
+    const graphRetry = event.target.closest("[data-retry-graph]");
+    if (graphRetry) {
+      void loadGraph(graphRetry.dataset.projectId, graphRetry.dataset.packageId || "");
       return;
     }
     const retry = event.target.closest('[data-action="retry"]');
@@ -155,6 +286,10 @@ function init() {
   });
 
   document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && navMenuOpen) {
+      setNavMenu(false);
+      $("#navMenuToggle").focus();
+    }
     const graphNode = event.target.closest("[data-graph-package]");
     if (graphNode && (event.key === "Enter" || event.key === " ")) {
       event.preventDefault();
@@ -172,4 +307,3 @@ function init() {
 }
 
 init();
-

@@ -62,7 +62,7 @@ export function pkgProjects(packageRecord) {
 }
 
 export function metric(label, value, note, icon, tone, className = "") {
-  return `<article class="card metric-card"><div class="metric-top"><span class="metric-label">${esc(label)}</span><span class="metric-icon ${tone}"><svg fill="none" stroke="currentColor" stroke-width="1.8"><use href="#${icon}"/></svg></span></div><div class="metric-value">${value}</div><div class="metric-foot"><span class="${className}">${esc(note)}</span></div></article>`;
+  return `<article class="card metric-card metric-card-${esc(tone)}"><div class="metric-top"><span class="metric-label">${esc(label)}</span><span class="metric-icon ${esc(tone)}"><svg fill="none" stroke="currentColor" stroke-width="1.8"><use href="#${icon}"/></svg></span></div><div class="metric-value">${value}</div><div class="metric-foot"><span class="${className}">${esc(note)}</span></div></article>`;
 }
 
 export function options(rows, label = item => item.name) {
