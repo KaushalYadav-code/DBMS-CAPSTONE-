@@ -14,26 +14,64 @@ import { $, comparisonLabel, esc, options } from "../helpers.js";
 let graphSize = null;
 let graphScale = 1;
 let hoverPackageId = "";
+let activeGraphRequest = null;
+let graphRequestSequence = 0;
+
+function requestedProjectIdFromUrl() {
+  return new URLSearchParams(window.location.search).get("projectId") || "";
+}
+
+function updateProjectIdInUrl(projectId) {
+  const url = new URL(window.location.href);
+  if (projectId) url.searchParams.set("projectId", projectId);
+  else url.searchParams.delete("projectId");
+  window.history.replaceState(window.history.state, "", url);
+}
 
 export function syncGraphControls() {
   const projectSelect = $("#graphProject");
   const packageSelect = $("#graphPackage");
   if (!projectSelect || !packageSelect) return;
+  const requestedProjectId = requestedProjectIdFromUrl();
   if (!apiConnected || !projects.length) {
-    projectSelect.innerHTML = '<option value="">No projects available</option>';
+    projectSelect.innerHTML = '<option value="">' + (apiConnected ? "No projects available" : "Projects unavailable") + '</option>';
     packageSelect.innerHTML = '<option value="">Select a package</option>';
     setGraphData(null);
     setGraphSelection("", "");
     renderGraph();
+    if (apiConnected && requestedProjectId) {
+      $("#graphDetails").innerHTML = '<div class="empty-state graph-error"><p>The requested project is unavailable or has been deleted. No projects are currently available.</p></div>';
+    }
     return;
   }
-  const previous = graphProjectId || projectSelect.value;
+  if (requestedProjectId && !projects.some(project => project.id === requestedProjectId)) {
+    projectSelect.innerHTML = '<option value="">Requested project unavailable</option>' + options(projects, project => project.name);
+    packageSelect.innerHTML = '<option value="">Select a package</option>';
+    projectSelect.value = "";
+    setGraphData(null);
+    setGraphSelection("", "");
+    renderGraph();
+    $("#graphDetails").innerHTML = '<div class="empty-state graph-error"><p>The project ID in this link is invalid or the project was deleted. Choose an available project from the selector.</p></div>';
+    return;
+  }
+  const previous = requestedProjectId || graphProjectId || projectSelect.value;
   projectSelect.innerHTML = options(projects, project => project.name);
   const chosen = projects.some(project => project.id === previous) ? previous : projects[0].id;
   projectSelect.value = chosen;
   if (chosen !== graphProjectId || !graphData || graphData.project?.id !== chosen) {
-    void loadGraph(chosen, chosen === graphProjectId ? graphSelectedPackageId : "");
+    const packageId = chosen === graphProjectId ? graphSelectedPackageId : "";
+    const requestKey = chosen + "\u0000" + packageId;
+    if (activeGraphRequest?.key !== requestKey) void loadGraph(chosen, packageId);
   }
+}
+
+export function selectGraphProject(projectId) {
+  if (!projects.some(project => project.id === projectId)) return null;
+  updateProjectIdInUrl(projectId);
+  setGraphSelection(projectId, "");
+  const projectSelect = $("#graphProject");
+  if (projectSelect) projectSelect.value = projectId;
+  return loadGraph(projectId);
 }
 
 function syncGraphPackageOptions() {
@@ -54,23 +92,37 @@ export async function loadGraph(projectId, packageId = "") {
     renderGraph();
     return;
   }
+  const requestKey = projectId + "\u0000" + packageId;
+  if (activeGraphRequest?.key === requestKey) return activeGraphRequest.promise;
+  const requestId = ++graphRequestSequence;
   setGraphSelection(projectId, packageId);
   const query = new URLSearchParams({ projectId });
   if (packageId) query.set("packageId", packageId);
+  setGraphData(null);
+  renderGraph();
   $("#graphDetails").innerHTML = '<div class="empty-state">Loading dependency graph from MongoDB…</div>';
+  const promise = (async () => {
+    try {
+      const result = await api("/api/graph?" + query.toString());
+      if (requestId !== graphRequestSequence || $("#graphProject").value !== projectId) return;
+      setGraphData(result);
+      syncGraphPackageOptions();
+      renderGraph();
+    } catch (error) {
+      if (requestId !== graphRequestSequence || $("#graphProject").value !== projectId) return;
+      setGraphData(null);
+      renderGraph();
+      $("#graphDetails").innerHTML =
+        '<div class="empty-state graph-error"><p>Could not load this dependency graph: ' + esc(error.message) + '</p>' +
+        '<button class="small-action" type="button" data-retry-graph data-project-id="' + esc(projectId) +
+        '" data-package-id="' + esc(packageId) + '">Retry graph</button></div>';
+    }
+  })();
+  activeGraphRequest = { key: requestKey, promise };
   try {
-    const result = await api("/api/graph?" + query.toString());
-    if ($("#graphProject").value !== projectId) return;
-    setGraphData(result);
-    syncGraphPackageOptions();
-    renderGraph();
-  } catch (error) {
-    setGraphData(null);
-    renderGraph();
-    $("#graphDetails").innerHTML =
-      '<div class="empty-state graph-error"><p>Could not load this dependency graph: ' + esc(error.message) + '</p>' +
-      '<button class="small-action" type="button" data-retry-graph data-project-id="' + esc(projectId) +
-      '" data-package-id="' + esc(packageId) + '">Retry graph</button></div>';
+    await promise;
+  } finally {
+    if (activeGraphRequest?.promise === promise) activeGraphRequest = null;
   }
 }
 

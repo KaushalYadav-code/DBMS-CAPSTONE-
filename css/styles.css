@@ -834,7 +834,12 @@
     td { border-color: var(--table-line); }
     tbody tr { transition: background-color .12s ease; }
     tbody tr:hover { background: var(--surface-soft); }
-    .project-tile { border-radius: 13px; background: var(--panel); transition: box-shadow .18s ease, transform .18s ease, border-color .18s ease; }
+    .project-tile { position: relative; cursor: pointer; border-radius: 13px; background: var(--panel); transition: box-shadow .18s ease, transform .18s ease, border-color .18s ease; }
+    .project-card-link { display: block; border-radius: inherit; color: inherit; text-decoration: none; }
+    .project-card-link:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+    .project-tile-content { pointer-events: none; }
+    .project-tile .tile-actions { position: relative; z-index: 1; }
+    .project-tile:hover { border-color: color-mix(in srgb, var(--blue) 38%, var(--line)); box-shadow: var(--shadow-raised), 0 0 16px rgba(22, 119, 255, .09); }
     .search-field input, .toolbar select, .graph-controls select, .form-field input, .form-field select, .form-field textarea {
       color: var(--ink); background: var(--field-bg); border-color: var(--line); border-radius: 9px;
     }

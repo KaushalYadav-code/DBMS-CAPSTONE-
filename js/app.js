@@ -2,7 +2,7 @@ import { api } from "./api.js";
 import { exportPackages, exportProjects, exportVulnerabilities } from "./csv.js";
 import { renderDashboard } from "./features/dashboard.js";
 import { renderDependencies } from "./features/dependencies.js";
-import { adjustGraphZoom, fitGraphView, highlightGraphPackage, loadGraph, resetGraphView, selectGraphPackage, syncGraphControls } from "./features/dependency-graph.js";
+import { adjustGraphZoom, fitGraphView, highlightGraphPackage, loadGraph, resetGraphView, selectGraphPackage, selectGraphProject, syncGraphControls } from "./features/dependency-graph.js";
 import { renderPackages } from "./features/packages.js";
 import { renderProjects } from "./features/projects.js";
 import { renderHealthAnalytics } from "./features/reports.js";
@@ -14,7 +14,6 @@ import {
   months,
   setApiConnected,
   setGraphData,
-  setGraphSelectedPackageId,
   setRecords,
   views
 } from "./state.js";
@@ -96,6 +95,9 @@ async function refresh() {
     ]);
     setRecords({ projects, packages, dependencies, vulnerabilities, dashboardData });
     mode(true);
+    if (new URLSearchParams(window.location.search).has("projectId")) {
+      setView("dependencies", "graph", "dependencyGraphSection");
+    }
     render();
   } catch (error) {
     setRecords({ projects: [], packages: [], dependencies: [], vulnerabilities: [], dashboardData: null });
@@ -167,6 +169,17 @@ function setView(name, navId = "", targetSection = "") {
     window.scrollTo({ top: 0, behavior });
   }
 }
+
+function openProjectGraph(projectId) {
+  const graphLoad = selectGraphProject(projectId);
+  if (!graphLoad) {
+    toast("This project is no longer available. Refresh the project list and try again.");
+    return;
+  }
+  setView("dependencies", "graph", "dependencyGraphSection");
+  void graphLoad.then(fitGraphView);
+}
+
 function initGraphViewport() {
   const viewport = $("#graphViewport");
   let drag = null;
@@ -218,8 +231,8 @@ function init() {
   $("#ecosystemFilter").addEventListener("change", renderPackages);
   $("#statusFilter").addEventListener("change", renderPackages);
   $("#graphProject").addEventListener("change", event => {
-    setGraphSelectedPackageId("");
-    void loadGraph(event.target.value).then(fitGraphView);
+    const graphLoad = selectGraphProject(event.target.value);
+    if (graphLoad) void graphLoad.then(fitGraphView);
   });
   $("#graphPackage").addEventListener("change", event => void loadGraph($("#graphProject").value, event.target.value));
 
@@ -234,6 +247,12 @@ function init() {
       return;
     }
     if (navMenuOpen && !event.target.closest("#siteHeader")) setNavMenu(false);
+    const projectCard = event.target.closest(".project-tile[data-project-graph-id]");
+    if (projectCard && !event.target.closest("[data-record-action], [data-edit], [data-delete], button")) {
+      event.preventDefault();
+      openProjectGraph(projectCard.dataset.projectGraphId);
+      return;
+    }
     const graphNode = event.target.closest("[data-graph-package]");
     if (graphNode) {
       selectGraphPackage(graphNode.dataset.graphPackage);
