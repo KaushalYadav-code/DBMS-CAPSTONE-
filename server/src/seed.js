@@ -1,95 +1,608 @@
 import "dotenv/config";
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { closeDatabase, connectDatabase, getDatabase } from "./db.js";
+import { MongoClient, ObjectId } from "mongodb";
 
-const sampleProjects = [
-  { name: "Payments API", description: "Node.js service for checkout and payment processing.", owner: "Platform team", ecosystem: "npm" },
-  { name: "Customer Portal", description: "Customer account dashboard and self-service workflows.", owner: "Web team", ecosystem: "npm" },
-  { name: "Mobile SDK", description: "Shared client library for mobile application teams.", owner: "Mobile team", ecosystem: "npm" },
-  { name: "Data Services", description: "Python services for internal reporting and analytics.", owner: "Data team", ecosystem: "PyPI" }
-];
+const SEED_NAMESPACE = "depgraph-bulk-v1";
+const RECORDS_PER_COLLECTION = 100;
+const DIRECT_DEPENDENCY_COUNT = 85;
+const TRANSITIVE_DEPENDENCY_COUNT = RECORDS_PER_COLLECTION - DIRECT_DEPENDENCY_COUNT;
+const LOCAL_MONGODB_URI = "mongodb://127.0.0.1:27017";
+const COLLECTIONS = ["projects", "packages", "dependencies", "vulnerabilities"];
+const IDENTITY_FIELDS = {
+  projects: ["nameKey"],
+  packages: ["name", "version", "ecosystem"],
+  dependencies: ["projectId", "sourcePackageId", "targetPackageId"],
+  vulnerabilities: ["identifier"]
+};
 
-const samplePackages = [
-  { name: "express", version: "4.18.2", comparisonVersion: "4.18.3", ecosystem: "npm", license: "MIT", project: "Payments API", status: "review", versionConstraint: "^4.18.2", description: "Minimal web framework for Node.js." },
-  { name: "mongoose", version: "8.4.1", comparisonVersion: "8.5.0", ecosystem: "npm", license: "MIT", project: "Payments API", versionConstraint: "^8.4.1", description: "MongoDB object modeling for Node.js." },
-  { name: "lodash", version: "4.17.20", comparisonVersion: "4.17.21", ecosystem: "npm", license: "MIT", project: "Payments API", status: "review", versionConstraint: "^4.17.20", description: "Utility library for common JavaScript operations." },
-  { name: "axios", version: "1.6.8", comparisonVersion: "1.7.0", ecosystem: "npm", license: "MIT", project: "Customer Portal", versionConstraint: "^1.6.8", description: "Promise-based HTTP client." },
-  { name: "react", version: "18.2.0", comparisonVersion: "18.3.0", ecosystem: "npm", license: "MIT", project: "Customer Portal", versionConstraint: "^18.2.0", description: "Library for building user interfaces." },
-  { name: "vite", version: "5.2.8", comparisonVersion: "5.3.0", ecosystem: "npm", license: "MIT", project: "Customer Portal", status: "review", versionConstraint: "^5.2.8", description: "Frontend build tool and development server." },
-  { name: "jsonwebtoken", version: "9.0.2", comparisonVersion: "9.0.2", ecosystem: "npm", license: "MIT", project: "Mobile SDK", versionConstraint: "^9.0.2", description: "JSON Web Token implementation for Node.js." },
-  { name: "fastapi", version: "0.110.0", comparisonVersion: "0.111.0", ecosystem: "PyPI", license: "MIT", project: "Data Services", versionConstraint: "^0.110.0", description: "Python framework for building APIs." },
-  { name: "pydantic", version: "2.6.4", comparisonVersion: "2.7.0", ecosystem: "PyPI", license: "MIT", project: "Data Services", versionConstraint: "^2.6.4", description: "Data validation using Python type annotations." }
-];
-
-const sampleFindings = [
-  { identifier: "DG-DEMO-001", packageName: "lodash", packageVersion: "4.17.20", severity: "High", affectedVersions: "demo range: < 4.17.21", recommendedAction: "Demonstration record only. Review a trusted advisory source and plan an update." },
-  { identifier: "DG-DEMO-002", packageName: "express", packageVersion: "4.18.2", severity: "Medium", affectedVersions: "demo range: 4.18.x", recommendedAction: "Demonstration record only. Check upstream release notes before upgrading." },
-  { identifier: "DG-DEMO-003", packageName: "vite", packageVersion: "5.2.8", severity: "Medium", affectedVersions: "demo range: 5.2.x", recommendedAction: "Demonstration record only. Review the changelog and plan a tested update." }
-];
-
-export async function seedDemonstrationData() {
-  const db = getDatabase();
-  const now = new Date();
-  const projectsByName = new Map();
-  for (const sample of sampleProjects) {
-    const nameKey = sample.name.toLocaleLowerCase("en-US");
-    const record = await db.collection("projects").findOneAndUpdate(
-      { nameKey },
-      { $set: { ...sample, nameKey, updatedAt: now }, $setOnInsert: { createdAt: now } },
-      { upsert: true, returnDocument: "after" }
-    );
-    projectsByName.set(sample.name, record?.value ?? record);
+const projectArchetypes = [
+  {
+    name: "React Customer Portal",
+    ecosystem: "npm",
+    owner: "Web Experience",
+    description: "Synthetic React portal with a Node.js and Express API for account and support workflows."
+  },
+  {
+    name: "Express Billing API",
+    ecosystem: "npm",
+    owner: "Payments Platform",
+    description: "Synthetic Node.js and Express service for billing, invoices, and payment orchestration."
+  },
+  {
+    name: "Flask Analytics Service",
+    ecosystem: "PyPI",
+    owner: "Data Platform",
+    description: "Synthetic Python and Flask API for reporting, event aggregation, and analytics."
+  },
+  {
+    name: "Python Identity Worker",
+    ecosystem: "PyPI",
+    owner: "Identity Systems",
+    description: "Synthetic Python worker for identity synchronization and scheduled account maintenance."
+  },
+  {
+    name: "Maven Integration Service",
+    ecosystem: "Maven",
+    owner: "Integration Engineering",
+    description: "Synthetic Java and Maven service for internal integrations and message processing."
   }
+];
 
-  const packagesByKey = new Map();
-  for (const item of samplePackages) {
-    const { project: projectName, status, versionConstraint, ...packageData } = item;
-    const record = await db.collection("packages").findOneAndUpdate(
-      { name: packageData.name, version: packageData.version, ecosystem: packageData.ecosystem },
-      { $set: { ...packageData, updatedAt: now }, $setOnInsert: { createdAt: now } },
-      { upsert: true, returnDocument: "after" }
-    );
-    const pkg = record?.value ?? record;
-    packagesByKey.set(`${packageData.name}@${packageData.version}`, pkg);
-    const project = projectsByName.get(projectName);
-    const dependency = {
-      projectId: project._id,
-      sourcePackageId: null,
-      targetPackageId: pkg._id,
-      dependencyType: "direct",
-      versionConstraint: versionConstraint || packageData.version,
-      reviewStatus: status || "current",
+const packageRoles = {
+  npm: ["api-client", "react-widgets", "express-middleware", "request-cache", "config-loader"],
+  PyPI: ["flask-extension", "python-client", "data-utils", "schema-tools", "task-runner"],
+  Maven: ["http-client", "metrics-adapter", "logging-core", "json-mapper", "build-helper"]
+};
+
+const licenses = ["MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "MPL-2.0"];
+const severities = ["Critical", "High", "Medium", "Low"];
+const findingStatuses = ["Open", "Resolved", "Accepted"];
+
+function seededObjectId(kind, number) {
+  const digest = createHash("sha256")
+    .update(`${SEED_NAMESPACE}:${kind}:${String(number).padStart(3, "0")}`)
+    .digest("hex")
+    .slice(0, 24);
+  return new ObjectId(digest);
+}
+
+function projectDocuments(now) {
+  return Array.from({ length: RECORDS_PER_COLLECTION }, (_, index) => {
+    const archetype = projectArchetypes[index % projectArchetypes.length];
+    const suffix = String(index + 1).padStart(3, "0");
+    const name = `${archetype.name} Demo ${suffix}`;
+    return {
+      _id: seededObjectId("project", index + 1),
+      name,
+      nameKey: name.toLocaleLowerCase("en-US"),
+      description: `${archetype.description} Synthetic DepGraph bulk-seed record ${suffix}; not a production project.`,
+      owner: archetype.owner,
+      ecosystem: archetype.ecosystem,
+      repository: "",
+      createdAt: now,
       updatedAt: now
     };
-    await db.collection("dependencies").updateOne(
-      { projectId: dependency.projectId, sourcePackageId: null, targetPackageId: dependency.targetPackageId },
-      { $set: dependency, $setOnInsert: { createdAt: now } },
-      { upsert: true }
-    );
+  });
+}
+
+function normalizedEcosystem(value, fallbackIndex = 0) {
+  const ecosystem = String(value || "").trim().toLowerCase();
+  if (ecosystem.includes("pypi") || ecosystem.includes("python") || ecosystem.includes("flask")) return "PyPI";
+  if (ecosystem.includes("maven") || ecosystem.includes("java")) return "Maven";
+  if (ecosystem.includes("npm") || ecosystem.includes("node") || ecosystem.includes("react") || ecosystem.includes("express")) return "npm";
+  return ["npm", "PyPI", "Maven"][fallbackIndex % 3];
+}
+
+function packageName(ecosystem, index) {
+  const suffix = String(index + 1).padStart(3, "0");
+  const role = packageRoles[ecosystem][index % packageRoles[ecosystem].length];
+  if (ecosystem === "Maven") return `org.depgraph.demo:${role}-${suffix}`;
+  if (ecosystem === "npm") return `@depgraph-demo/${role}-${suffix}`;
+  return `depgraph-demo-${role}-${suffix}`;
+}
+
+function packageDocument(index, ecosystem, now) {
+  const minor = Math.floor(index / 10);
+  const patch = index % 10;
+  const version = `1.${minor}.${patch}`;
+  const role = packageRoles[ecosystem][index % packageRoles[ecosystem].length];
+  return {
+    _id: seededObjectId("package", index + 1),
+    name: packageName(ecosystem, index),
+    version,
+    comparisonVersion: `1.${minor + 1}.0`,
+    ecosystem,
+    license: licenses[index % licenses.length],
+    description: `Synthetic ${ecosystem} ${role} package for the DepGraph local demonstration dataset.`,
+    createdAt: now,
+    updatedAt: now
+  };
+}
+
+function normalizeIdentityValue(value) {
+  if (value instanceof ObjectId) return value.toHexString();
+  if (value === undefined || value === null) return null;
+  return String(value);
+}
+
+function identityKey(record, fields) {
+  return JSON.stringify(fields.map((field) => normalizeIdentityValue(record[field])));
+}
+
+function valuesMatch(left, right) {
+  if (left instanceof ObjectId && right instanceof ObjectId) return left.equals(right);
+  return left === right;
+}
+
+function duplicateIdentityGroups(records, fields) {
+  const counts = new Map();
+  for (const record of records) {
+    const key = identityKey(record, fields);
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return [...counts.values()].filter((count) => count > 1).length;
+}
+
+function buildPackageAndRelationshipDocuments({
+  baseProjects,
+  basePackages,
+  baseDependencies,
+  projects,
+  now
+}) {
+  const directProjects = [
+    ...baseProjects.slice(0, Math.min(baseProjects.length, 5)),
+    ...projects.slice(0, DIRECT_DEPENDENCY_COUNT - Math.min(baseProjects.length, 5))
+  ];
+  const directSpecs = directProjects.map((project, index) => ({
+    projectId: project._id,
+    packageIndex: index,
+    ecosystem: normalizedEcosystem(project.ecosystem, index)
+  }));
+
+  const baseProjectIds = new Set(baseProjects.map((project) => project._id.toHexString()));
+  const basePackageMap = new Map(basePackages.map((pkg) => [pkg._id.toHexString(), pkg]));
+  const existingSources = baseDependencies
+    .filter((dependency) =>
+      !dependency.sourcePackageId &&
+      baseProjectIds.has(dependency.projectId?.toHexString?.() || "") &&
+      basePackageMap.has(dependency.targetPackageId?.toHexString?.() || ""))
+    .map((dependency) => {
+      const pkg = basePackageMap.get(dependency.targetPackageId.toHexString());
+      const project = baseProjects.find((item) => item._id.equals(dependency.projectId));
+      return {
+        projectId: dependency.projectId,
+        sourcePackageId: dependency.targetPackageId,
+        ecosystem: normalizedEcosystem(pkg?.ecosystem || project?.ecosystem)
+      };
+    });
+
+  const fallbackSources = directSpecs.map((spec) => ({
+    projectId: spec.projectId,
+    sourcePackageId: seededObjectId("package", spec.packageIndex + 1),
+    ecosystem: spec.ecosystem
+  }));
+  const transitiveSources = [
+    ...existingSources.slice(0, TRANSITIVE_DEPENDENCY_COUNT),
+    ...fallbackSources.slice(0, Math.max(0, TRANSITIVE_DEPENDENCY_COUNT - existingSources.length))
+  ].slice(0, TRANSITIVE_DEPENDENCY_COUNT);
+
+  const packageEcosystems = [
+    ...directSpecs.map((spec) => spec.ecosystem),
+    ...transitiveSources.map((source) => source.ecosystem)
+  ];
+  if (packageEcosystems.length !== RECORDS_PER_COLLECTION) {
+    throw new Error("Unable to construct exactly 100 package ecosystems for the seed batch.");
   }
 
-  for (const finding of sampleFindings) {
-    const { packageName, packageVersion, ...data } = finding;
-    const pkg = packagesByKey.get(`${packageName}@${packageVersion}`);
-    await db.collection("vulnerabilities").updateOne(
-      { identifier: data.identifier },
-      { $set: { ...data, packageId: pkg._id, description: "Demonstration data only; not a verified advisory or scan result.", verificationStatus: "sample", status: "Open", updatedAt: now }, $setOnInsert: { createdAt: now } },
-      { upsert: true }
-    );
+  const packages = packageEcosystems.map((ecosystem, index) => packageDocument(index, ecosystem, now));
+  const dependencies = [
+    ...directSpecs.map((spec, index) => {
+      const pkg = packages[spec.packageIndex];
+      const minor = Math.floor(spec.packageIndex / 10);
+      return {
+        _id: seededObjectId("dependency", index + 1),
+        projectId: spec.projectId,
+        sourcePackageId: null,
+        targetPackageId: pkg._id,
+        dependencyType: "direct",
+        versionConstraint: `^${pkg.version.split(".")[0]}.${minor}.0`,
+        reviewStatus: index % 10 === 0 ? "review" : "current",
+        createdAt: now,
+        updatedAt: now
+      };
+    }),
+    ...transitiveSources.map((source, index) => {
+      const packageIndex = DIRECT_DEPENDENCY_COUNT + index;
+      const pkg = packages[packageIndex];
+      const minor = Math.floor(packageIndex / 10);
+      return {
+        _id: seededObjectId("dependency", DIRECT_DEPENDENCY_COUNT + index + 1),
+        projectId: source.projectId,
+        sourcePackageId: source.sourcePackageId,
+        targetPackageId: pkg._id,
+        dependencyType: "transitive",
+        versionConstraint: `^${pkg.version.split(".")[0]}.${minor}.0`,
+        reviewStatus: index % 7 === 0 ? "review" : "current",
+        createdAt: now,
+        updatedAt: now
+      };
+    })
+  ];
+
+  return { packages, dependencies };
+}
+
+function vulnerabilityDocuments(packages, now) {
+  return packages.map((pkg, index) => {
+    const minor = Math.floor(index / 10);
+    const suffix = String(index + 1).padStart(3, "0");
+    return {
+      _id: seededObjectId("vulnerability", index + 1),
+      packageId: pkg._id,
+      identifier: `DG-DEMO-BULK-${suffix}`,
+      severity: severities[index % severities.length],
+      description: `Synthetic demonstration finding ${suffix}. This is not a verified advisory, CVE, or scan result.`,
+      affectedVersions: `^1.${minor}.0`,
+      recommendedAction: "Demonstration note only. Check a trusted advisory source and upstream release notes before taking action.",
+      status: findingStatuses[index % findingStatuses.length],
+      verificationStatus: "sample",
+      sourceUrl: "",
+      createdAt: now,
+      updatedAt: now
+    };
+  });
+}
+
+async function buildSeedPlan(db) {
+  const now = new Date();
+  const projects = projectDocuments(now);
+  const seededProjectIds = projects.map((project) => project._id);
+  const seededPackageIds = Array.from({ length: RECORDS_PER_COLLECTION }, (_, index) => seededObjectId("package", index + 1));
+  const seededDependencyIds = Array.from({ length: RECORDS_PER_COLLECTION }, (_, index) => seededObjectId("dependency", index + 1));
+
+  const [baseProjects, basePackages, baseDependencies] = await Promise.all([
+    db.collection("projects").find({ _id: { $nin: seededProjectIds } }).sort({ name: 1, _id: 1 }).toArray(),
+    db.collection("packages").find({ _id: { $nin: seededPackageIds } }).sort({ name: 1, version: 1, _id: 1 }).toArray(),
+    db.collection("dependencies").find({ _id: { $nin: seededDependencyIds }, sourcePackageId: null }).sort({ projectId: 1, targetPackageId: 1, _id: 1 }).toArray()
+  ]);
+
+  const { packages, dependencies } = buildPackageAndRelationshipDocuments({
+    baseProjects,
+    basePackages,
+    baseDependencies,
+    projects,
+    now
+  });
+  const vulnerabilities = vulnerabilityDocuments(packages, now);
+
+  return { projects, packages, dependencies, vulnerabilities };
+}
+
+function naturalFilter(record, fields) {
+  return Object.fromEntries(fields.map((field) => [field, record[field] ?? null]));
+}
+
+async function preflightCollection(db, collectionName, records) {
+  const fields = IDENTITY_FIELDS[collectionName];
+  if (duplicateIdentityGroups(records, fields)) {
+    throw new Error(`Generated ${collectionName} batch contains duplicate natural identities.`);
   }
-  return { projects: sampleProjects.length, packages: samplePackages.length, vulnerabilities: sampleFindings.length };
+
+  const collection = db.collection(collectionName);
+  const ids = records.map((record) => record._id);
+  const idMatches = await collection.find({ _id: { $in: ids } }).toArray();
+  const expectedById = new Map(records.map((record) => [record._id.toHexString(), record]));
+  for (const existing of idMatches) {
+    const expected = expectedById.get(existing._id.toHexString());
+    if (!fields.every((field) => valuesMatch(existing[field], expected[field]))) {
+      throw new Error(`A deterministic seed ID in ${collectionName} is already used by a different record; no writes were started.`);
+    }
+  }
+
+  const expectedByNaturalKey = new Map(records.map((record) => [identityKey(record, fields), record]));
+  const projection = Object.fromEntries(["_id", ...fields].map((field) => [field, 1]));
+  const naturalMatches = await collection
+    .find({ $or: records.map((record) => naturalFilter(record, fields)) }, { projection })
+    .toArray();
+  for (const existing of naturalMatches) {
+    const expected = expectedByNaturalKey.get(identityKey(existing, fields));
+    if (!expected || !existing._id.equals(expected._id)) {
+      throw new Error(`A natural-key collision was found in ${collectionName}; existing records were left untouched and no writes were started.`);
+    }
+  }
+}
+
+async function preflightSeedPlan(db, plan) {
+  for (const collectionName of COLLECTIONS) {
+    await preflightCollection(db, collectionName, plan[collectionName]);
+  }
+}
+
+async function collectionCounts(db) {
+  return Object.fromEntries(await Promise.all(COLLECTIONS.map(async (name) => [
+    name,
+    await db.collection(name).countDocuments()
+  ])));
+}
+
+async function seededRecordCounts(db, plan) {
+  return Object.fromEntries(await Promise.all(COLLECTIONS.map(async (name) => [
+    name,
+    await db.collection(name).countDocuments({ _id: { $in: plan[name].map((record) => record._id) } })
+  ])));
+}
+
+async function upsertSeedBatch(db, collectionName, records) {
+  const operations = records.map((record) => ({
+    updateOne: {
+      filter: { _id: record._id },
+      update: { $setOnInsert: record },
+      upsert: true
+    }
+  }));
+  const result = await db.collection(collectionName).bulkWrite(operations, { ordered: true });
+  return result.upsertedCount;
+}
+
+async function duplicateKeyGroups(collection, match, groupKey) {
+  const rows = await collection.aggregate([
+    { $match: match },
+    { $group: { _id: groupKey, documents: { $sum: 1 } } },
+    { $match: { documents: { $gt: 1 } } },
+    { $count: "groups" }
+  ]).toArray();
+  return rows[0]?.groups || 0;
+}
+
+async function databaseDuplicateSummary(db) {
+  const [projects, packages, dependencies, vulnerabilities] = await Promise.all([
+    duplicateKeyGroups(db.collection("projects"), { nameKey: { $type: "string" } }, "$nameKey"),
+    duplicateKeyGroups(
+      db.collection("packages"),
+      { name: { $type: "string" }, version: { $type: "string" }, ecosystem: { $type: "string" } },
+      { name: "$name", version: "$version", ecosystem: "$ecosystem" }
+    ),
+    duplicateKeyGroups(
+      db.collection("dependencies"),
+      { projectId: { $type: "objectId" }, targetPackageId: { $type: "objectId" } },
+      {
+        projectId: "$projectId",
+        sourcePackageId: { $ifNull: ["$sourcePackageId", null] },
+        targetPackageId: "$targetPackageId"
+      }
+    ),
+    duplicateKeyGroups(db.collection("vulnerabilities"), { identifier: { $type: "string" } }, "$identifier")
+  ]);
+  return { projects, packages, dependencies, vulnerabilities };
+}
+
+async function referentialIntegrity(db) {
+  const [projects, packages, dependencies, vulnerabilities] = await Promise.all([
+    db.collection("projects").find({}, { projection: { _id: 1 } }).toArray(),
+    db.collection("packages").find({}, { projection: { _id: 1 } }).toArray(),
+    db.collection("dependencies").find(
+      {},
+      { projection: { projectId: 1, sourcePackageId: 1, targetPackageId: 1 } }
+    ).toArray(),
+    db.collection("vulnerabilities").find({}, { projection: { packageId: 1 } }).toArray()
+  ]);
+
+  const projectIds = new Set(projects.map((project) => project._id.toHexString()));
+  const packageIds = new Set(packages.map((pkg) => pkg._id.toHexString()));
+  const memberships = new Set(dependencies.map((row) =>
+    `${row.projectId?.toHexString?.() || ""}:${row.targetPackageId?.toHexString?.() || ""}`
+  ));
+  const invalid = {
+    dependencyProjectReferences: 0,
+    dependencyTargetPackageReferences: 0,
+    dependencySourcePackageReferences: 0,
+    dependencySourceMemberships: 0,
+    vulnerabilityPackageReferences: 0
+  };
+
+  for (const row of dependencies) {
+    const projectId = row.projectId?.toHexString?.() || "";
+    const targetPackageId = row.targetPackageId?.toHexString?.() || "";
+    const sourcePackageId = row.sourcePackageId?.toHexString?.() || "";
+    if (!projectIds.has(projectId)) invalid.dependencyProjectReferences += 1;
+    if (!packageIds.has(targetPackageId)) invalid.dependencyTargetPackageReferences += 1;
+    if (row.sourcePackageId) {
+      if (!packageIds.has(sourcePackageId)) invalid.dependencySourcePackageReferences += 1;
+      if (!memberships.has(`${projectId}:${sourcePackageId}`)) invalid.dependencySourceMemberships += 1;
+    }
+  }
+  for (const finding of vulnerabilities) {
+    if (!packageIds.has(finding.packageId?.toHexString?.() || "")) {
+      invalid.vulnerabilityPackageReferences += 1;
+    }
+  }
+
+  return { ...invalid, passed: Object.values(invalid).every((count) => count === 0) };
+}
+
+async function seededRecordVerification(db, plan) {
+  const results = {};
+  let missingRecords = 0;
+  let identityMismatches = 0;
+
+  for (const collectionName of COLLECTIONS) {
+    const expected = plan[collectionName];
+    const fields = IDENTITY_FIELDS[collectionName];
+    const actual = await db.collection(collectionName)
+      .find({ _id: { $in: expected.map((record) => record._id) } })
+      .toArray();
+    const actualById = new Map(actual.map((record) => [record._id.toHexString(), record]));
+    let missing = 0;
+    let mismatched = 0;
+    for (const record of expected) {
+      const found = actualById.get(record._id.toHexString());
+      if (!found) {
+        missing += 1;
+      } else if (!fields.every((field) => valuesMatch(found[field], record[field]))) {
+        mismatched += 1;
+      }
+    }
+    results[collectionName] = { expected: expected.length, present: actual.length, missing, identityMismatches: mismatched };
+    missingRecords += missing;
+    identityMismatches += mismatched;
+  }
+
+  return { collections: results, missingRecords, identityMismatches };
+}
+
+function plusRecordCount(base, count) {
+  return Object.fromEntries(COLLECTIONS.map((name) => [name, base[name] + count]));
+}
+
+async function createReport(db, plan, {
+  operation,
+  previousCounts,
+  existingSeedCounts,
+  insertedRecords
+}) {
+  const finalCounts = await collectionCounts(db);
+  const seededCounts = await seededRecordCounts(db, plan);
+  const baseCounts = Object.fromEntries(COLLECTIONS.map((name) => [
+    name,
+    previousCounts[name] - existingSeedCounts[name]
+  ]));
+  const expectedFinalCounts = plusRecordCount(baseCounts, RECORDS_PER_COLLECTION);
+  const seededVerification = await seededRecordVerification(db, plan);
+  const referential = await referentialIntegrity(db);
+  const duplicateGroups = await databaseDuplicateSummary(db);
+  const duplicateSeedGroups = Object.fromEntries(COLLECTIONS.map((name) => [
+    name,
+    duplicateIdentityGroups(plan[name], IDENTITY_FIELDS[name])
+  ]));
+  const finalCountsMatch = COLLECTIONS.every((name) => finalCounts[name] === expectedFinalCounts[name]);
+  const allSeedRecordsPresent = COLLECTIONS.every((name) => seededCounts[name] === RECORDS_PER_COLLECTION);
+  const noDuplicateGroups = Object.values(duplicateGroups).every((count) => count === 0) &&
+    Object.values(duplicateSeedGroups).every((count) => count === 0);
+  const passed = finalCountsMatch &&
+    allSeedRecordsPresent &&
+    seededVerification.missingRecords === 0 &&
+    seededVerification.identityMismatches === 0 &&
+    referential.passed &&
+    noDuplicateGroups;
+
+  return {
+    operation,
+    target: "local MongoDB only",
+    database: db.databaseName,
+    previousCounts,
+    insertedRecords,
+    finalCounts,
+    expectedFinalCounts,
+    seededRecords: seededCounts,
+    referentialIntegrity: referential,
+    duplicateDetection: {
+      existingDatabaseDuplicateGroups: duplicateGroups,
+      duplicateNaturalKeyGroupsInSeedBatch: duplicateSeedGroups,
+      passed: noDuplicateGroups
+    },
+    failedInserts: 0,
+    passed
+  };
+}
+
+function localConnectionSettings() {
+  if (String(process.env.NODE_ENV || "").toLowerCase() === "production") {
+    throw new Error("Refusing to run the bulk seeder with NODE_ENV=production.");
+  }
+
+  const uri = String(process.env.MONGODB_URI || LOCAL_MONGODB_URI).trim();
+  const authority = uri.match(/^mongodb:\/\/(?:[^/?#@]+@)?([^/?#]+)/i)?.[1];
+  const hosts = authority?.split(",").map((entry) => {
+    const hostPort = entry.trim();
+    if (hostPort.startsWith("[")) {
+      const closingBracket = hostPort.indexOf("]");
+      return closingBracket > 0 ? hostPort.slice(1, closingBracket).toLowerCase() : "";
+    }
+    const lastColon = hostPort.lastIndexOf(":");
+    return (lastColon >= 0 ? hostPort.slice(0, lastColon) : hostPort).toLowerCase();
+  });
+  const localHosts = new Set(["localhost", "127.0.0.1", "::1"]);
+
+  if (!hosts?.length || hosts.some((host) => !localHosts.has(host))) {
+    throw new Error("Refusing a non-local MongoDB URI. The bulk seeder only permits localhost, 127.0.0.1, or ::1.");
+  }
+
+  return {
+    uri,
+    databaseName: String(process.env.DB_NAME || "depgraph").trim() || "depgraph"
+  };
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const verifyOnly = args.includes("--verify");
+  if (args.some((argument) => argument !== "--verify")) {
+    throw new Error("Supported usage: npm run seed [-- --verify].");
+  }
+
+  let phase = "local target validation";
+  let client;
+  try {
+    const settings = localConnectionSettings();
+    phase = "local MongoDB connection";
+    client = new MongoClient(settings.uri, {
+      appName: "DepGraph local bulk seeder",
+      serverSelectionTimeoutMS: 5000
+    });
+    await client.connect();
+    const db = client.db(settings.databaseName);
+    phase = "building deterministic seed plan";
+    const plan = await buildSeedPlan(db);
+    phase = "reading previous counts";
+    const previousCounts = await collectionCounts(db);
+    const existingSeedCounts = await seededRecordCounts(db, plan);
+    const insertedRecords = Object.fromEntries(COLLECTIONS.map((name) => [name, 0]));
+
+    if (!verifyOnly) {
+      phase = "preflight checks";
+      await preflightSeedPlan(db, plan);
+
+      for (const collectionName of COLLECTIONS) {
+        phase = `bulkWrite ${collectionName}`;
+        insertedRecords[collectionName] = await upsertSeedBatch(db, collectionName, plan[collectionName]);
+        console.info(`${collectionName}: inserted ${insertedRecords[collectionName]}; existing deterministic seed rows preserved.`);
+      }
+    }
+
+    phase = "post-seed verification";
+    const report = await createReport(db, plan, {
+      operation: verifyOnly ? "verify-only" : "seed",
+      previousCounts,
+      existingSeedCounts,
+      insertedRecords
+    });
+    console.info(JSON.stringify(report, null, 2));
+    if (!report.passed) process.exitCode = 1;
+  } catch (error) {
+    const writeErrors = error.writeErrors?.length || error.result?.getWriteErrors?.().length || 0;
+    const failedInserts = phase.startsWith("bulkWrite") ? Math.max(1, writeErrors) : writeErrors;
+    console.error(JSON.stringify({
+      operation: verifyOnlyArgument(process.argv) ? "verify-only" : "seed",
+      target: "local MongoDB only",
+      failedDuring: phase,
+      failedInserts,
+      error: error.name || "Error",
+      errorCode: error.code || null,
+      note: "No existing record is intentionally updated or deleted. Ordered deterministic batches are safe to rerun after correcting the issue."
+    }, null, 2));
+    process.exitCode = 1;
+  } finally {
+    if (client) await client.close().catch(() => {});
+  }
+}
+
+function verifyOnlyArgument(args) {
+  return args.includes("--verify");
 }
 
 if (process.argv[1] && resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1])) {
-  try {
-    await connectDatabase();
-    const counts = await seedDemonstrationData();
-    console.info(`Seed complete (repeatable): ${counts.projects} projects, ${counts.packages} packages, ${counts.vulnerabilities} demonstration vulnerability notes.`);
-  } catch (error) {
-    console.error(`Database seed failed (${error.name || "error"}). Check MONGODB_URI, DB_NAME, and the database network access configuration.`);
-    process.exitCode = 1;
-  } finally {
-    await closeDatabase().catch(() => {});
-  }
+  await main();
 }
