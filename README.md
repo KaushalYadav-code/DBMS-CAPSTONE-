@@ -101,7 +101,7 @@ The local server/.env file is excluded by .gitignore. Do not paste credentials i
 
 ## Prerequisites
 
-- Node.js 20 or newer and npm.
+- Node.js 20.19 or newer and npm. The installed MongoDB Node.js driver requires Node.js 20.19 or newer.
 - MongoDB Community Server running locally and reachable at the URI in server/.env.
 - A modern browser.
 
@@ -118,17 +118,44 @@ npm install
 npm start
 ~~~
 
-Open http://127.0.0.1:3000. The server binds to loopback (127.0.0.1), serves the frontend files from the project root, and uses same-origin relative `/api/...` requests. Do not open `index.html` using a `file:///` URL; browser requests from a local file cannot reach the Express API. The terminal reports the server as ready only after MongoDB connects. Until then, `/api/health` returns HTTP 503 and the dashboard explains whether the page cannot reach the API or MongoDB is disconnected.
+Open http://127.0.0.1:3000. The server binds to `0.0.0.0` so Render can reach it; the local dashboard is still opened through `127.0.0.1`. It serves the frontend files from the project root and uses same-origin relative `/api/...` requests. Do not open `index.html` using a `file:///` URL; browser requests from a local file cannot reach the Express API. The terminal reports the server as ready only after MongoDB connects. Until then, `/api/health` returns HTTP 503 and the dashboard explains whether the page cannot reach the API or MongoDB is disconnected.
 
-The environment template contains:
+The local development environment template contains:
 
 ~~~text
+PORT=3000
+NODE_ENV=development
 MONGODB_URI=mongodb://127.0.0.1:27017
 DB_NAME=depgraph
-PORT=3000
 ~~~
 
-MONGODB_URI is the MongoDB server URI; DB_NAME selects the database; PORT selects the local HTTP port. The app retries MongoDB connection after startup if the database is unavailable, serves a visible disconnected state, and returns HTTP 503 from /api/health until a connection is available.
+MONGODB_URI selects the MongoDB server; DB_NAME selects the database; PORT selects the local HTTP port. In development only, the server falls back to the local MongoDB URI when MONGODB_URI is absent. In production, MONGODB_URI is required and the server does not fall back to localhost. The HTTP server remains available while MongoDB is unavailable, retries its connection, serves a visible disconnected state, and returns HTTP 503 from /api/health until MongoDB responds.
+
+## Deploy the complete application on Render
+
+Create a **Web Service** connected to this GitHub repository. Keep Render's **Root Directory** empty so the service can access the frontend files at the repository root. The commands below run from the backend folder:
+
+| Render setting | Value |
+| --- | --- |
+| Root Directory | Leave blank (repository root) |
+| Runtime | Node |
+| Build Command | `cd server && npm install` |
+| Start Command | `cd server && npm start` |
+| Health Check Path | Leave unset (use Render's default TCP check) |
+
+Set these environment variables in the Render service dashboard:
+
+| Variable | Value |
+| --- | --- |
+| `NODE_ENV` | `production` |
+| `MONGODB_URI` | The Atlas application connection string, entered as a secret value |
+| `DB_NAME` | `depgraph`, or the exact Atlas database name that contains the project records |
+
+Do not set a fixed `PORT` on Render. Render supplies it at runtime. The Express server binds to `0.0.0.0` and uses that port. The frontend is served by the same service as the API, so the browser continues to call relative `/api/...` URLs. Do not set `server` as Render's Root Directory: Render does not make files outside a configured root directory available to the service, and this app serves `index.html`, `css/`, and `js/` from the repository root. Leave Render's HTTP health-check path unset so its default TCP check verifies that the HTTP process is listening while the app's MongoDB retry loop can recover from a database outage. `/api/health` is a database-readiness check and returns 503 when MongoDB cannot be reached; use it manually to verify Atlas connectivity after deployment.
+
+In MongoDB Atlas, create or select a database user with only the permissions the application needs, then add the Render service's outbound IP ranges to the Atlas IP access list. Render lists these ranges under the service's **Connect** menu. Prefer the service's documented ranges or dedicated outbound IPs when available; allowing `0.0.0.0/0` permits connections from anywhere and should not be used as a permanent production setting. Render outbound routing can reset existing connections, so the app keeps its HTTP listener running and retries MongoDB connectivity. Atlas connection failures can also come from an incomplete IP access list, invalid database-user credentials, or an incorrect connection string. Never place the Atlas URI in frontend code, README files, or screenshots.
+
+The service reads the `MONGODB_URI` configured on Render; it does not copy environment variables from Vercel. Set the Atlas connection string separately in Render. The existing project data appears only when `DB_NAME` selects the database that already contains it. No schema collections are renamed, and application startup runs the existing migration and index setup without seeding or deleting records.
 
 ### Seeded demonstration data
 
@@ -201,7 +228,7 @@ From the server directory:
 npm test
 ~~~
 
-The automated suite currently contains five unit tests for SemVer ordering/ranges, insufficient version data, ecosystem-aware vulnerability identity, and health calculations. For Phase 6 acceptance evidence and limitations, see [Acceptance Test Results](docs/Acceptance_Test_Results.md). The current acceptance run also syntax-checked 13 backend JavaScript files and the inline frontend script.
+The automated suite currently contains five unit tests for SemVer ordering/ranges, insufficient version data, ecosystem-aware vulnerability identity, and health calculations. For Phase 6 acceptance evidence and its scope, see [Acceptance Test Results](docs/Acceptance_Test_Results.md). The frontend is composed of browser-native ES modules under `js/`; use Node's syntax check on those files when validating frontend changes.
 
 ## Limitations
 
@@ -211,7 +238,7 @@ The automated suite currently contains five unit tests for SemVer ordering/range
 - A user can mark a note verified with a URL, but DepGraph does not authenticate it.
 - Health treats links equally and counts a link once regardless of severity or number of flags.
 - The graph displays stored links; it does not infer missing dependencies or explain why a cycle exists.
-- Frontend code is intentionally kept in one index.html; browser end-to-end tests are not automated.
+- The frontend uses browser-native modules with no build step; browser end-to-end tests are not automated.
 - PNG screenshot files have not been saved in docs/screenshots; follow the manual capture guide before submission.
 
 ## Technical references

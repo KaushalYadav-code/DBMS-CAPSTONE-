@@ -2,26 +2,61 @@ import { MongoClient } from "mongodb";
 
 let client;
 let database;
+let connectionPromise;
 
 export async function connectDatabase() {
-  const uri = process.env.MONGODB_URI || "mongodb://127.0.0.1:27017";
+  if (connectionPromise) return connectionPromise;
+  connectionPromise = connectDatabaseOnce();
+  try {
+    return await connectionPromise;
+  } finally {
+    connectionPromise = undefined;
+  }
+}
+
+async function connectDatabaseOnce() {
+  const configuredUri = String(process.env.MONGODB_URI || "").trim();
+  const environment = process.env.NODE_ENV || "development";
+  if (!configuredUri && environment !== "development") {
+    throw new Error("MONGODB_URI must be configured outside development.");
+  }
+  const uri = configuredUri || "mongodb://127.0.0.1:27017";
+
+  if (client && database) {
+    const existingClient = client;
+    const existingDatabase = database;
+    try {
+      await existingClient.db("admin").command({ ping: 1 });
+      return existingDatabase;
+    } catch {
+      if (client === existingClient) client = undefined;
+      if (database === existingDatabase) database = undefined;
+      try {
+        await existingClient.close();
+      } catch {
+        // A stale-client close failure must not prevent reconnecting.
+      }
+    }
+  }
+
   const databaseName = process.env.DB_NAME || "depgraph";
-  client = new MongoClient(uri, {
+  const nextClient = new MongoClient(uri, {
     appName: "DepGraph",
     serverSelectionTimeoutMS: 5000
   });
+  client = nextClient;
 
   try {
-    await client.connect();
-    await client.db("admin").command({ ping: 1 });
-    database = client.db(databaseName);
+    await nextClient.connect();
+    await nextClient.db("admin").command({ ping: 1 });
+    database = nextClient.db(databaseName);
     await migrateLegacyDocuments(database);
     await createIndexes(database);
     return database;
   } catch (error) {
     database = undefined;
-    await client.close().catch(() => {});
-    client = undefined;
+    if (client === nextClient) client = undefined;
+    await nextClient.close().catch(() => {});
     throw error;
   }
 }

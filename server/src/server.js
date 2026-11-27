@@ -5,9 +5,9 @@ import { closeDatabase, connectDatabase } from "./db.js";
 const port = Number.parseInt(process.env.PORT || "3000", 10);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("PORT must be a valid TCP port.");
 
-const address = `http://127.0.0.1:${port}`;
-const server = app.listen(port, "127.0.0.1", () => {
-  console.info(`DepGraph HTTP server is listening at ${address}.`);
+const host = "0.0.0.0";
+const server = app.listen(port, host, () => {
+  console.info(`DepGraph HTTP server is listening on ${host}:${port}.`);
   console.info("Waiting for MongoDB; /api/health reports disconnected until its connection succeeds.");
 });
 let stopping = false;
@@ -21,13 +21,28 @@ function safeErrorMessage(error) {
 }
 
 async function connectWithRetry() {
+  let ready = false;
+  let lastFailureKey = "";
+  let lastFailureLogAt = 0;
+
   while (!stopping) {
     try {
-      await connectDatabase();
-      console.info(`DepGraph is ready at ${address}; MongoDB connected to database "${process.env.DB_NAME || "depgraph"}".`);
-      return;
+      const database = await connectDatabase();
+      if (!ready) {
+        console.info(`DepGraph is ready on port ${port}; MongoDB connected to database "${database.databaseName}".`);
+      }
+      ready = true;
+      lastFailureKey = "";
+      await new Promise((resolve) => setTimeout(resolve, 10000));
     } catch (error) {
-      console.warn(`MongoDB connection failed (${error.name || "connection error"}): ${safeErrorMessage(error)}. The API remains not ready; retrying in 5 seconds.`);
+      ready = false;
+      const failureKey = `${error.name || "connection error"}:${safeErrorMessage(error)}`;
+      const now = Date.now();
+      if (failureKey !== lastFailureKey || now - lastFailureLogAt >= 60000) {
+        console.warn(`MongoDB connection check failed (${error.name || "connection error"}): ${safeErrorMessage(error)}. The HTTP server remains available; retrying in 5 seconds.`);
+        lastFailureKey = failureKey;
+        lastFailureLogAt = now;
+      }
       await new Promise((resolve) => setTimeout(resolve, 5000));
     }
   }

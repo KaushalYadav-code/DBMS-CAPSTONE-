@@ -52,9 +52,9 @@ function mode(connected, error = "") {
         ? "<strong>Recorded notes.</strong> Matches use stored identities and ranges; DepGraph does not run live scans or verify advisories."
         : id === "dependenciesDataBanner"
           ? "Version comparisons use only versions recorded in this dataset. They are not registry lookups."
-          : "Records are loaded from MongoDB and saved through the local DepGraph API."
+          : "Records are loaded from MongoDB and saved through the DepGraph API."
       : connecting
-        ? "Connecting to the local DepGraph API…"
+        ? "Connecting to the DepGraph API…"
         : `<strong>${mongoUnavailable ? "MongoDB data is unavailable." : "DepGraph API is unavailable."}</strong> ` + esc(error || "Start the DepGraph server and retry.") + ' <button class="banner-retry" data-action="retry">Retry</button>';
     element.lastElementChild.innerHTML = message;
   }
@@ -84,7 +84,7 @@ async function refresh() {
   try {
     const health = await api("/api/health");
     if (!health.ok || health.database !== "connected") {
-      throw new Error("MongoDB is not connected. Start the MongoDB service and retry.");
+      throw new Error("MongoDB is not connected. Check the server database configuration and retry.");
     }
 
     const [projects, packages, dependencies, vulnerabilities, dashboardData] = await Promise.all([

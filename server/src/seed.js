@@ -87,7 +87,7 @@ if (process.argv[1] && resolve(fileURLToPath(import.meta.url)) === resolve(proce
     const counts = await seedDemonstrationData();
     console.info(`Seed complete (repeatable): ${counts.projects} projects, ${counts.packages} packages, ${counts.vulnerabilities} demonstration vulnerability notes.`);
   } catch (error) {
-    console.error(`Database seed failed (${error.name || "error"}). Check the local MongoDB service and environment configuration.`);
+    console.error(`Database seed failed (${error.name || "error"}). Check MONGODB_URI, DB_NAME, and the database network access configuration.`);
     process.exitCode = 1;
   } finally {
     await closeDatabase().catch(() => {});

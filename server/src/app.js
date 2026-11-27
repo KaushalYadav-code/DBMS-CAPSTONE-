@@ -60,7 +60,7 @@ app.use((error, _req, res, _next) => {
   }
   const status = Number.isInteger(error?.status) ? error.status : ["MongoServerSelectionError", "MongoNetworkError", "MongoNotConnectedError"].includes(error?.name) ? 503 : 500;
   if (status >= 500 && status !== 503) console.error("DepGraph request failed:", error?.name || "Error");
-  const message = error?.status ? error.message : status === 503 ? "MongoDB is currently unavailable. Check the local MongoDB service and retry." : "The server could not complete the request.";
+  const message = error?.status ? error.message : status === 503 ? "MongoDB is currently unavailable. Check the server database configuration and network access, then retry." : "The server could not complete the request.";
   return res.status(status).json({ code: error?.code || (status === 503 ? "DB_UNAVAILABLE" : "SERVER_ERROR"), error: message });
 });
 
